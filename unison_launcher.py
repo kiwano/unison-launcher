@@ -5,6 +5,7 @@ Unison Profile Launcher - ncurses interface for managing Unison sync profiles
 
 import curses
 import os
+import signal
 import subprocess
 from pathlib import Path
 from datetime import datetime
@@ -120,18 +121,32 @@ class UnisonLauncher:
             # If we can't save history, just continue
             pass
     
-    def run_unison(self, profile: str) -> bool:
-        """Run unison with the specified profile, return True if successful"""
+    def run_unison(self, profile: str) -> Tuple[bool, bool]:
+        """Run unison with the specified profile.
+
+        Returns (succeeded, cancelled). Ctrl-C stops unison but not the
+        launcher: the terminal sends SIGINT to both, so we catch it here
+        and let unison handle its own copy.
+        """
+        cancelled = False
+
+        def on_sigint(signum, frame):
+            nonlocal cancelled
+            cancelled = True
+
+        # A Python handler (unlike SIG_IGN) resets to the default in the
+        # child, so unison still dies on Ctrl-C.
+        old_handler = signal.signal(signal.SIGINT, on_sigint)
         try:
             result = subprocess.run(
                 ['unison', '-auto', profile],
                 check=False
             )
-            return result.returncode == 0
-        except FileNotFoundError:
-            return False
+            return result.returncode == 0, cancelled
         except Exception:
-            return False
+            return False, cancelled
+        finally:
+            signal.signal(signal.SIGINT, old_handler)
     
     def draw_menu(self, stdscr) -> None:
         """Draw the profile selection menu"""
@@ -265,10 +280,12 @@ class UnisonLauncher:
                 # Run unison
                 print(f"\nRunning: unison {profile}\n")
                 print("=" * 60)
-                success = self.run_unison(profile)
+                success, cancelled = self.run_unison(profile)
                 print("=" * 60)
-                
-                if success:
+
+                if cancelled:
+                    print(f"\n✗ Cancelled: {profile}")
+                elif success:
                     print(f"\n✓ Successfully completed: {profile}")
                     self.save_history(profile)
                 else:
